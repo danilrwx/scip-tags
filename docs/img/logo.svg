@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="scip-tags">
+  <rect x="6" y="6" width="84" height="84" rx="18" fill="#0d1117"/>
+  <rect x="6.75" y="6.75" width="82.5" height="82.5" rx="17.25" fill="none" stroke="#30363d" stroke-width="1.5"/>
+  <path d="M25 25h22l25 25-22 22-25-25z" fill="none" stroke="#3fb950" stroke-width="6" stroke-linejoin="round"/>
+  <circle cx="37" cy="37" r="4.5" fill="#e6edf3"/>
+</svg>

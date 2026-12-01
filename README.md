@@ -1,10 +1,19 @@
-# scip-tags
+<div align="center">
 
-**Jump to the right definition in Vim, even when two symbols have the same name.**
+<img src="docs/img/logo.svg" width="96" alt="scip-tags">
 
-[![CI](https://github.com/danilrwx/scip-tags/actions/workflows/ci.yml/badge.svg)](https://github.com/danilrwx/scip-tags/actions/workflows/ci.yml)
-[![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](go.mod)
-[![Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+# Jump to the right definition in Vim.
+
+Even when two symbols have the same name. The indexer resolves them once;
+Vim reads plain tags, without a running language server.
+
+[![ci](https://github.com/danilrwx/scip-tags/actions/workflows/ci.yml/badge.svg)](https://github.com/danilrwx/scip-tags/actions/workflows/ci.yml)
+[![go](https://img.shields.io/badge/go-1.26-00ADD8?logo=go&logoColor=white)](go.mod)
+[![license](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+
+[Quick start](#quick-start) · [Reuse an index](#reuse-an-index) · [Use from Go](#use-from-go) · [Tests and accuracy](#tests-and-accuracy)
+
+</div>
 
 `scip-tags` turns a [SCIP](https://github.com/scip-code/scip) index into a
 ctags-compatible `tags` file. Point at `worker.Label()` and press `Ctrl-]` to jump
