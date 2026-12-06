@@ -153,3 +153,41 @@ func TestReferencesForExternalSymbolsUseSCIPIdentity(t *testing.T) {
 		t.Fatalf("external references: got %#v, %v; want %#v", results, err, want)
 	}
 }
+
+// A use of what no index defines leads where elsewhere says, an absolute path
+// in a dependency; one elsewhere does not know stays a reference.
+func TestAUseOfADependencyLeadsIntoItsSource(t *testing.T) {
+	known := "scip-go gomod k8s.io/api v0.34.2 `k8s.io/api/core/v1`/Pod#"
+	unknown := "scip-go gomod example.org/gone v1 `example.org/gone`/Thing#"
+	index := &scip.Index{Documents: []*scip.Document{{
+		RelativePath: "a.go",
+		Occurrences: []*scip.Occurrence{
+			{Range: []int32{0, 8, 9}, Symbol: "scip-go gomod example.org/a v1 `example.org/a`/A#", SymbolRoles: int32(scip.SymbolRole_Definition)},
+			{Range: []int32{1, 4, 7}, Symbol: known},
+			{Range: []int32{2, 4, 9}, Symbol: unknown},
+		},
+	}}}
+	tree := fstest.MapFS{"a.go": {Data: []byte("type A struct{}\nvar Pod\nvar Thing\n")}}
+
+	var out bytes.Buffer
+
+	err := WriteElsewhere(&out, tree, func(symbol string) (string, int, int, bool) {
+		if symbol == known {
+			return "/cache/k8s.io/api@v0.34.2/core/v1/types.go", 4321, 5, true
+		}
+
+		return "", 0, 0, false
+	}, index)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	text := out.String()
+	if !strings.Contains(text, "__scip__:a.go:2:5\t/cache/k8s.io/api@v0.34.2/core/v1/types.go\t4321;\"\tcolumn:6") {
+		t.Errorf("no jump into the dependency:\n%s", text)
+	}
+
+	if !strings.Contains(text, "__scipref__:a.go:3:5\ta.go\t3;\"") {
+		t.Errorf("an unknown symbol is no longer a reference:\n%s", text)
+	}
+}

@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/danilrwx/scip-tags/gosource"
 	"github.com/danilrwx/scip-tags/tags"
 	"github.com/scip-code/scip/bindings/go/scip"
 	"google.golang.org/protobuf/proto"
@@ -104,7 +105,16 @@ func exportTags(w io.Writer, root string, paths []string) error {
 	}
 	defer func() { _ = tree.Close() }()
 
-	return tags.Write(w, tree.FS(), indexes...)
+	// A use of what a dependency defines leads into its source in the module
+	// cache, where Go keeps it already.
+	cache := gosource.Default()
+	elsewhere := func(symbol string) (string, int, int, bool) {
+		place, ok := cache.Find(symbol)
+
+		return place.Path, place.Line, place.Column, ok
+	}
+
+	return tags.WriteElsewhere(w, tree.FS(), elsewhere, indexes...)
 }
 
 // unify gives every module that one of the indexes defines one version in all of

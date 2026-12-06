@@ -59,12 +59,21 @@ function! s:Tag(pattern, flags, info) abort
     if get(entry, 'sourcehash', '') !=# linehash || entry.cmd !~# '^[1-9][0-9]*$'
       continue
     endif
-    let filename = resolve(fnamemodify(entry.filename, ':p'))
-    if strpart(filename, 0, strlen(root)) !=# root
-      let filename = resolve(root . entry.filename)
-    endif
-    if strpart(filename, 0, strlen(root)) !=# root || !filereadable(filename)
-      continue
+    " An absolute path is a definition in a dependency, in Go's module cache;
+    " any other is a file of the project, under the tags file.
+    if entry.filename =~# '^/'
+      let filename = resolve(entry.filename)
+      if !filereadable(filename)
+        continue
+      endif
+    else
+      let filename = resolve(fnamemodify(entry.filename, ':p'))
+      if strpart(filename, 0, strlen(root)) !=# root
+        let filename = resolve(root . entry.filename)
+      endif
+      if strpart(filename, 0, strlen(root)) !=# root || !filereadable(filename)
+        continue
+      endif
     endif
     let target_column = str2nr(get(entry, 'column', '1'))
     if target_column > 0

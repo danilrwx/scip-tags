@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -43,7 +44,18 @@ type tag struct {
 
 // Write emits sorted, ctags-compatible definitions and position tags. The
 // source tree must match the indexes and is used to resolve document paths.
+// Elsewhere finds where a symbol that none of the indexes defines is defined:
+// an absolute path, a line from 1 and a byte column from 0. It answers false for
+// a symbol it does not know.
+type Elsewhere func(symbol string) (path string, line, column int, ok bool)
+
 func Write(w io.Writer, tree fs.FS, indexes ...*scip.Index) error {
+	return WriteElsewhere(w, tree, nil, indexes...)
+}
+
+// WriteElsewhere is Write, with a use of a symbol defined outside the indexes,
+// in a dependency, leading to where elsewhere says it is.
+func WriteElsewhere(w io.Writer, tree fs.FS, elsewhere Elsewhere, indexes ...*scip.Index) error {
 	entries := make(map[tag]struct{})
 	sources := make(map[string][]string)
 
@@ -126,6 +138,28 @@ func Write(w io.Writer, tree fs.FS, indexes ...*scip.Index) error {
 
 	symbolIDs := make(map[string]int)
 
+	type found struct {
+		place location
+		ok    bool
+	}
+
+	outside := make(map[string]found)
+	findOutside := func(symbol string) (location, bool) {
+		if elsewhere == nil || symbol == "" || strings.HasPrefix(symbol, "local ") || strings.Contains(symbol, "\x00") {
+			return location{}, false
+		}
+
+		if known, ok := outside[symbol]; ok {
+			return known.place, known.ok
+		}
+
+		path, line, column, ok := elsewhere(symbol)
+		ok = ok && filepath.IsAbs(path) && !strings.ContainsFunc(path, func(r rune) bool { return r == '\t' || unicode.IsControl(r) })
+		outside[symbol] = found{location{path, line, column}, ok}
+
+		return location{path, line, column}, ok
+	}
+
 	visitSCIPSpans(sources, indexes, true, func(path string, line int, text string, span occurrenceSpan, symbol string, flags int) {
 		id := symbolIDs[symbol]
 		if id == 0 {
@@ -138,6 +172,12 @@ func Write(w io.Writer, tree fs.FS, indexes ...*scip.Index) error {
 		}
 
 		entry := tag{end: span.End + 1, hash: lineHash, symbolID: id, flags: flags}
+		if len(span.Targets) == 0 {
+			if place, ok := findOutside(symbol); ok {
+				span.Targets = []location{place}
+			}
+		}
+
 		if len(span.Targets) == 0 {
 			entry.name = fmt.Sprintf("%s%s:%d:%d", referenceTagPrefix, path, line, span.Start+1)
 			entry.location = location{path, line, span.Start}

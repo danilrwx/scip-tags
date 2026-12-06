@@ -50,6 +50,10 @@ for m in api images/controller; do (cd "$m" && scip-go index -o "$OLDPWD/$(echo 
 scip-tags -root . -scip api.scip -scip images_controller.scip > tags.tmp && mv tags.tmp tags
 ```
 
+A Go symbol a dependency defines, a field of a Kubernetes type, a function of a
+library, leads into its source in the Go module cache, where `go` keeps it
+already. Nothing is downloaded: a module the cache does not have is not followed.
+
 Open Vim in the project. Use `:tag Name` to jump by name and `:tselect Name` to
 list matching definitions. The converter works with any language that has a
 SCIP producer, including
