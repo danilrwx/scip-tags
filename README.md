@@ -40,6 +40,16 @@ scip-go index
 scip-tags > tags.tmp && mv tags.tmp tags
 ```
 
+A repository of several Go modules, each with a `go.mod` of its own, is indexed
+one module at a time and converted in one go from its root. Uses in one module
+then lead to definitions in another, whatever version each module gives the
+others:
+
+```sh
+for m in api images/controller; do (cd "$m" && scip-go index -o "$OLDPWD/$(echo "$m" | tr / _).scip"); done
+scip-tags -root . -scip api.scip -scip images_controller.scip > tags.tmp && mv tags.tmp tags
+```
+
 Open Vim in the project. Use `:tag Name` to jump by name and `:tselect Name` to
 list matching definitions. The converter works with any language that has a
 SCIP producer, including
