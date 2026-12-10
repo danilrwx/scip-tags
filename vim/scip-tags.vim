@@ -150,27 +150,40 @@ function! s:Positions() abort
   return v:null
 endfunction
 
+function! s:WaitForTags(file) abort
+  for [root, update] in items(s:updates)
+    if has_key(update, 'dependency_dir')
+      while update.running && update.dependency_dir ==# fnamemodify(a:file, ':h') && !filereadable(root)
+        sleep 10m
+      endwhile
+    elseif stridx(a:file, root . '/') == 0
+      while get(update, 'initial', 0)
+        sleep 10m
+      endwhile
+    endif
+  endfor
+endfunction
+
 function! s:Tag(pattern, flags, info) abort
   if a:flags =~# 'i' || (a:flags !~# 'c' && get(a:info, 'user_data', '') !=# 'scip-tags')
     return v:null
   endif
   let s:dependency_targets = {}
   if !empty(s:updates)
-    let path = resolve(expand('%:p'))
-    for [root, update] in items(s:updates)
-      if has_key(update, 'dependency_dir')
-        while update.running && update.dependency_dir ==# fnamemodify(path, ':h') && !filereadable(root)
-          sleep 10m
-        endwhile
-      elseif stridx(path, root . '/') == 0
-        while get(update, 'initial', 0)
-          sleep 10m
-        endwhile
-      endif
-    endfor
+    call s:WaitForTags(resolve(expand('%:p')))
   endif
 
   let positions = s:Positions()
+  if positions isnot v:null && empty(positions) && &filetype ==# 'go' &&
+        \ empty(get(b:, 'scip_tags_update_command', ''))
+    let file = resolve(expand('%:p'))
+    let root = s:CachedGoRoot(file)
+    if has_key(s:attached, root) && s:attached[root] !=# file && filereadable(file)
+      call s:Update(bufnr('%'), file, 0, 1)
+      call s:WaitForTags(file)
+      let positions = s:Positions()
+    endif
+  endif
   if positions is v:null
     return []
   endif
@@ -205,7 +218,6 @@ endfunction
 function! s:UpdateFinished(root, output, job, status, ...) abort
   let update = s:updates[a:root]
   let update.running = 0
-  let update.initial = 0
   unlet! update.job
   if a:status == 0
     let s:position_epoch += 1
@@ -225,11 +237,13 @@ function! s:UpdateFinished(root, output, job, status, ...) abort
   call delete(a:output)
 
   if update.timer != -1
+    let update.initial = 0
     return
   endif
   if update.queued
     call s:StartUpdate(a:root, -1)
   else
+    let update.initial = 0
     call remove(s:updates, a:root)
   endif
 endfunction
@@ -298,14 +312,15 @@ function! s:CachedGoRoot(path) abort
   return ''
 endfunction
 
-function! s:Update(buffer, path, delay) abort
+function! s:Update(buffer, path, delay, ...) abort
   let command = getbufvar(a:buffer, 'scip_tags_update_command', '')
   let root = ''
   let initial = 0
   if empty(command)
     let root = s:CachedGoRoot(a:path)
     if !empty(root) && executable('scip-tags')
-      if !has_key(s:attached, root) && a:path =~# '\.go$' && filereadable(a:path)
+      let refocus = a:0 && a:1
+      if (refocus || !has_key(s:attached, root)) && a:path =~# '\.go$' && filereadable(a:path)
         let s:attached[root] = resolve(a:path)
         let initial = 1
       endif

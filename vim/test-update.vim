@@ -71,8 +71,9 @@ try
   let g:scip_tags_auto_update = 0
   let s:focus = s:root . '/worktree'
   let s:first = s:focus . '/src/first file.go'
-  let s:second = s:focus . '/src/second.go'
+  let s:second = s:focus . '/other/second.go'
   call mkdir(s:focus . '/src', 'p')
+  call mkdir(s:focus . '/other')
   call writefile(['gitdir: ../.git/worktrees/test'], s:focus . '/.git')
   call writefile(['module example.com/focus'], s:focus . '/go.mod')
   call writefile(['package focus'], s:first)
@@ -81,7 +82,9 @@ try
   call writefile(['#!/bin/sh',
         \ 'test "$1" = update || exit 1',
         \ 'sleep 0.2',
-        \ 'printf "focus\tsrc/second.go\t1\n" > tags.new && mv tags.new tags',
+        \ 'target=other/second.go',
+        \ 'if [ "$3" = "$PWD/other/second.go" ]; then target="src/first file.go"; fi',
+        \ 'printf "focus\t%s\t1\n" "$target" > tags.new && mv tags.new tags',
         \ 'printf "%s\n" "$PWD" "$@" >> runs'], s:root . '/scip-tags')
   call setfperm(s:root . '/scip-tags', 'rwx------')
   let $PATH = s:root . ':' . $PATH
@@ -104,6 +107,13 @@ try
   ScipTagsUpdate
   call s:AwaitRuns(2 * len(s:argv))
   call assert_equal(s:argv + s:argv, readfile(s:log), 'manual refresh retains the scope')
+  setfiletype go
+  let &l:tags = escape(s:focus . '/tags', ' ,\')
+  call cursor(1, 10)
+  execute "normal! \<C-]>"
+  call assert_equal(s:first, expand('%:p'), 'a jump from an unindexed file waits for the new scope')
+  let s:new_argv = [s:focus, 'update', '-file', s:second, '-format', 'tags']
+  call assert_equal(s:argv + s:argv + s:new_argv, readfile(s:log))
 
 finally
   call delete(s:root, 'rf')

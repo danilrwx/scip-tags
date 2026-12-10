@@ -189,9 +189,10 @@ let g:scip_tags_cached_go = 1
 
 Vim opens the first Go file in each workspace and immediately starts the
 updater in the background. The updater checks the scope and source snapshot
-even if the worktree already has a `tags` file. If you press `Ctrl-]` during the initial update, the jump waits for it
-to finish. Opening another file keeps the initial
-scope. `:ScipTagsUpdate` and refresh on save reuse that scope.
+even if the worktree already has a `tags` file. If you press `Ctrl-]` during
+the initial update, the jump waits for it to finish. A jump from a file outside the current index updates the scope
+to start from that file, reusing cached packages. `:ScipTagsUpdate` and
+refresh on save reuse the current scope.
 
 When a jump opens a package in a Go dependency or the standard library, Vim
 prepares its positional tags in the background. It uses the Go module cache
