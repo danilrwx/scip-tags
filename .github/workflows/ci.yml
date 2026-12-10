@@ -22,6 +22,7 @@ jobs:
       - run: vim -Nu NONE -i NONE -n -es -S vim/test-update.vim
       - run: gofmt -l . | tee /tmp/fmt && test ! -s /tmp/fmt
       - run: go build -o "$RUNNER_TEMP/scip-tags" ./cmd/scip-tags
+      - run: PATH="$RUNNER_TEMP:$PATH" vim -Nu NONE -i NONE -n -es -S vim/test-definition.vim
 
       - name: Build for OpenBSD ARM
         run: GOOS=openbsd GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o "$RUNNER_TEMP/scip-tags-openbsd-arm" ./cmd/scip-tags

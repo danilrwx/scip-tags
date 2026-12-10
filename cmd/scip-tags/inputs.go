@@ -58,6 +58,10 @@ func scipRoot(index *scip.Index) (string, error) {
 // at root, so that one tags file covers them all. Without root, the indexes have
 // to share theirs.
 func exportTags(w io.Writer, root string, paths []string) error {
+	return export(w, root, paths, "", false)
+}
+
+func export(w io.Writer, root string, paths []string, focus string, stock bool) error {
 	var indexes []*scip.Index
 
 	for _, path := range paths {
@@ -104,6 +108,10 @@ func exportTags(w io.Writer, root string, paths []string) error {
 		return err
 	}
 	defer func() { _ = tree.Close() }()
+
+	if stock {
+		return tags.WriteCTags(w, tree.FS(), focus, indexes...)
+	}
 
 	// A use of what a dependency defines leads into its source in the module
 	// cache, where Go keeps it already.

@@ -22,8 +22,15 @@ import (
 )
 
 func run() error {
-	if len(os.Args) > 1 && os.Args[1] == "refs" {
-		return runReferences(os.Args[2:])
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "update":
+			return runUpdate(os.Args[2:])
+		case "refs":
+			return runReferences(os.Args[2:])
+		case "positions":
+			return runPositions(os.Args[2:])
+		}
 	}
 
 	root := flag.String("root", "", "source root (default: SCIP project root)")
@@ -46,7 +53,7 @@ func run() error {
 		paths = []string{"index.scip"}
 	}
 
-	return exportTags(os.Stdout, *root, paths)
+	return export(os.Stdout, *root, paths, "", *format == "ctags")
 }
 
 func main() {

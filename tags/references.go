@@ -22,9 +22,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -233,7 +235,9 @@ func parsePositionTag(line []byte, prefix string, targets map[string]struct{}) (
 	targetLine := positiveNumber(bytes.TrimSuffix(fields[2], []byte(";\"")))
 
 	targetColumn := positiveNumber(bytes.TrimPrefix(fields[3], []byte("column:")))
-	if targetLine == 0 || targetColumn == 0 || !validDocumentPath(targetPath) {
+
+	absolute := filepath.IsAbs(targetPath) && !strings.ContainsFunc(targetPath, unicode.IsControl)
+	if targetLine == 0 || targetColumn == 0 || (!absolute && !validDocumentPath(targetPath)) {
 		return positionTag{}, false
 	}
 

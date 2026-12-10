@@ -66,6 +66,46 @@ try
   endfor
   call assert_match('failing-updater', execute('messages'))
   call assert_equal(['previous tags'], readfile(s:root . '/tags'))
+
+  let g:scip_tags_cached_go = 1
+  let g:scip_tags_auto_update = 0
+  let s:focus = s:root . '/worktree'
+  let s:first = s:focus . '/src/first file.go'
+  let s:second = s:focus . '/src/second.go'
+  call mkdir(s:focus . '/src', 'p')
+  call writefile(['gitdir: ../.git/worktrees/test'], s:focus . '/.git')
+  call writefile(['module example.com/focus'], s:focus . '/go.mod')
+  call writefile(['package focus'], s:first)
+  call writefile(['package focus'], s:second)
+  call writefile(["focus\tsrc/second.go\t1"], s:focus . '/tags')
+  call writefile(['#!/bin/sh',
+        \ 'test "$1" = update || exit 1',
+        \ 'sleep 0.2',
+        \ 'printf "%s\n" "$PWD" "$@" >> runs'], s:root . '/scip-tags')
+  call setfperm(s:root . '/scip-tags', 'rwx------')
+  let $PATH = s:root . ':' . $PATH
+  let s:log = s:focus . '/runs'
+
+  execute 'edit ' . fnameescape(s:first)
+  call assert_equal(s:first, expand('%:p'), 'the source opens while indexing runs')
+  call assert_false(filereadable(s:log))
+  call cursor(1, 10)
+  try
+    execute "normal! \<C-]>"
+    call assert_report('the first update must block stale cursor tags')
+  catch /E426:/
+  endtry
+  call assert_equal(s:first, expand('%:p'))
+  call assert_match('preparing definition index', execute('messages'))
+
+  execute 'edit ' . fnameescape(s:second)
+  let s:argv = [s:focus, 'update', '-file', s:first, '-format', 'tags']
+  call s:AwaitRuns(len(s:argv))
+  call assert_equal(s:argv, readfile(s:log), 'only the first file selects the scope')
+  ScipTagsUpdate
+  call s:AwaitRuns(2 * len(s:argv))
+  call assert_equal(s:argv + s:argv, readfile(s:log), 'manual refresh retains the scope')
+
 finally
   call delete(s:root, 'rf')
 endtry

@@ -18,6 +18,7 @@ package tags
 import (
 	"bufio"
 	"cmp"
+	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -56,6 +57,16 @@ func Write(w io.Writer, tree fs.FS, indexes ...*scip.Index) error {
 // WriteElsewhere is Write, with a use of a symbol defined outside the indexes,
 // in a dependency, leading to where elsewhere says it is.
 func WriteElsewhere(w io.Writer, tree fs.FS, elsewhere Elsewhere, indexes ...*scip.Index) error {
+	return write(w, tree, elsewhere, false, "", indexes)
+}
+
+// WriteCTags emits only named definitions for Vim's built-in tag lookup.
+// If focus is set, references from that relative source path rank first.
+func WriteCTags(w io.Writer, tree fs.FS, focus string, indexes ...*scip.Index) error {
+	return write(w, tree, nil, true, focus, indexes)
+}
+
+func write(w io.Writer, tree fs.FS, elsewhere Elsewhere, stock bool, focus string, indexes []*scip.Index) error {
 	entries := make(map[tag]struct{})
 	sources := make(map[string][]string)
 
@@ -129,6 +140,10 @@ func WriteElsewhere(w io.Writer, tree fs.FS, elsewhere Elsewhere, indexes ...*sc
 
 	if len(entries) == 0 {
 		return fmt.Errorf("no definitions in SCIP documents")
+	}
+
+	if stock {
+		return writeTagFile(w, rankCTags(entries, sources, indexes, focus), true)
 	}
 
 	var (
@@ -207,12 +222,25 @@ func WriteElsewhere(w io.Writer, tree fs.FS, elsewhere Elsewhere, indexes ...*sc
 			cmp.Compare(localField(a), localField(b)))
 	})
 
+	return writeTagFile(w, tags, false)
+}
+
+func writeTagFile(w io.Writer, tags []tag, stock bool) error {
 	out := bufio.NewWriter(w)
 	fmt.Fprintln(out, "!_TAG_FILE_FORMAT\t2\t/extended format/")
 	fmt.Fprintln(out, "!_TAG_FILE_SORTED\t1\t/bytewise sorted/")
 	fmt.Fprintln(out, "!_TAG_PROGRAM_NAME\tscip-tags\t//")
+	// Editors can distinguish replacements with the same size and timestamp.
+	if !stock {
+		fmt.Fprintf(out, "!_TAG_SCIP_GENERATION\t%s\t//\n", rand.Text())
+	}
 
 	for _, entry := range tags {
+		if stock {
+			fmt.Fprintf(out, "%s\t%s\t%d;\"%s\n", entry.name, entry.Path, entry.Line, localField(entry))
+			continue
+		}
+
 		if entry.unresolved {
 			fmt.Fprintf(out, "%s\t%s\t%d;\"\tsymbol:%d", entry.name, entry.Path, entry.Line, entry.symbolID)
 		} else {

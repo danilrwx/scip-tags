@@ -17,82 +17,172 @@ if exists('g:loaded_scip_tags')
 endif
 let g:loaded_scip_tags = 1
 let s:updates = {}
+let s:attached = {}
 
 function! s:SearchPath(path) abort
   let directory = fnamemodify(resolve(a:path), ':h')
   return escape(directory, ' ,;') . ';'
 endfunction
 
+let s:position_epoch = 0
+
+function! s:Generation(path) abort
+  try
+    let header = readfile(a:path, '', 4)
+  catch /^Vim/
+    return ''
+  endtry
+  let generation = get(header, 3, '')
+  if stridx(generation, "!_TAG_SCIP_GENERATION\t") == 0
+    return generation
+  endif
+  return printf('%d:%d', getftime(a:path), getfsize(a:path))
+endfunction
+
+function! s:ReadPositions(tags, root, source) abort
+  let relative = strpart(a:source, strlen(a:root))
+  if executable('scip-tags')
+    let output = system('scip-tags positions -tags ' . shellescape(a:tags) . ' -file ' . shellescape(relative))
+    if v:shell_error == 0 && output =~# '^{'
+      try
+        let positions = json_decode(output)
+        if type(positions) == type({})
+          return positions
+        endif
+      catch /^Vim/
+      endtry
+    endif
+  endif
+
+  " Older CLI releases can still use the same per-buffer cache.
+  let prefix = '__scip__:' . relative . ':'
+  let previous_tags = &l:tags
+  let previous_relative = &tagrelative
+  try
+    let &l:tags = escape(a:tags, ' ,;\')
+    let &tagrelative = 1
+    let entries = taglist('^' . escape(prefix, '\.^$~[]*') . '[0-9]\+:[0-9]\+$')
+  finally
+    let &l:tags = previous_tags
+    let &tagrelative = previous_relative
+  endtry
+
+  let positions = {}
+  let files = {}
+  for entry in entries
+    if strpart(entry.name, 0, strlen(prefix)) !=# prefix || entry.cmd !~# '^[1-9][0-9]*$'
+      continue
+    endif
+    let bounds = split(strpart(entry.name, strlen(prefix)), ':')
+    if len(bounds) != 2
+      continue
+    endif
+    let start = str2nr(bounds[1])
+    let end = str2nr(get(entry, 'end', '0'))
+    let column = str2nr(get(entry, 'column', '1'))
+    if start <= 0 || end <= start || column <= 0
+      continue
+    endif
+    if !has_key(files, entry.filename)
+      let files[entry.filename] = resolve(fnamemodify(entry.filename, ':p'))
+    endif
+    let row = bounds[0]
+    if !has_key(positions, row)
+      let positions[row] = []
+    endif
+    call add(positions[row], [start, end, get(entry, 'sourcehash', ''),
+          \ files[entry.filename], str2nr(entry.cmd), column])
+  endfor
+  return positions
+endfunction
+
+function! s:Positions() abort
+  let name = expand('%:p')
+  if empty(name) || &buftype !=# ''
+    return {}
+  endif
+  let cached = get(b:, 'scip_tags_positions', {})
+  if get(cached, 'name', '') ==# name && cached.epoch == s:position_epoch
+    let generation = s:Generation(cached.tags)
+    if !empty(generation) && generation ==# cached.generation
+      return cached.positions
+    endif
+  endif
+
+  let source = resolve(name)
+  let tags = findfile('tags', s:SearchPath(source))
+  if empty(tags)
+    unlet! b:scip_tags_positions
+    return {}
+  endif
+  let tags = fnamemodify(tags, ':p')
+  let root = fnamemodify(tags, ':h') . '/'
+  if strpart(source, 0, strlen(root)) !=# root
+    return {}
+  endif
+  let generation = s:Generation(tags)
+  if empty(generation)
+    return {}
+  endif
+  let positions = s:ReadPositions(tags, root, source)
+  if generation ==# s:Generation(tags)
+    let b:scip_tags_positions = {'name': name, 'tags': tags, 'generation': generation,
+          \ 'epoch': s:position_epoch, 'positions': positions}
+    return positions
+  endif
+  " The file was replaced while Vim read it. Retry on the next jump.
+  return v:null
+endfunction
+
 function! s:Tag(pattern, flags, info) abort
   if a:flags !~# 'c' && get(a:info, 'user_data', '') !=# 'scip-tags'
     return v:null
   endif
-
-  let source = resolve(expand('%:p'))
-  let tags = findfile('tags', s:SearchPath(source))
-  if empty(tags)
-    return v:null
+  if !empty(s:updates)
+    let path = resolve(expand('%:p'))
+    for [root, update] in items(s:updates)
+      if get(update, 'initial', 0) && stridx(path, root . '/') == 0
+        echomsg 'scip-tags: preparing definition index'
+        return []
+      endif
+    endfor
   endif
 
-  let tags = fnamemodify(tags, ':p')
-  let root = fnamemodify(tags, ':h') . '/'
-  let prefix = printf('__scip__:%s:%d:', strpart(source, strlen(root)), line('.'))
-  let previous_tags = &l:tags
-  try
-    let &l:tags = escape(tags, ' ,\')
-    let entries = taglist('^' . escape(prefix, '\.^$~[]*'))
-  finally
-    let &l:tags = previous_tags
-  endtry
-
-  let column = col('.')
-  let linehash = sha256(getline('.'))[:11]
+  let positions = s:Positions()
+  if positions is v:null
+    return []
+  endif
   let targets = []
   let indexed = 0
-  for entry in entries
-    if strpart(entry.name, 0, strlen(prefix)) !=# prefix ||
-          \ column < str2nr(strpart(entry.name, strlen(prefix))) ||
-          \ column >= str2nr(get(entry, 'end', '0'))
+  let hash = ''
+  let column = col('.')
+  for [start, end, source_hash, file, row, col] in get(positions, string(line('.')), [])
+    if column < start || column >= end
       continue
     endif
     let indexed = 1
-    if get(entry, 'sourcehash', '') !=# linehash || entry.cmd !~# '^[1-9][0-9]*$'
-      continue
+    if empty(hash)
+      let hash = sha256(getline('.'))[:11]
     endif
-    " An absolute path is a definition in a dependency, in Go's module cache;
-    " any other is a file of the project, under the tags file.
-    if entry.filename =~# '^/'
-      let filename = resolve(entry.filename)
-      if !filereadable(filename)
-        continue
-      endif
-    else
-      let filename = resolve(fnamemodify(entry.filename, ':p'))
-      if strpart(filename, 0, strlen(root)) !=# root
-        let filename = resolve(root . entry.filename)
-      endif
-      if strpart(filename, 0, strlen(root)) !=# root || !filereadable(filename)
-        continue
-      endif
-    endif
-    let target_column = str2nr(get(entry, 'column', '1'))
-    if target_column > 0
-      let target = {'name': a:pattern, 'filename': filename, 'user_data': 'scip-tags',
-            \ 'cmd': printf('/\%%%dl\%%%dc/', str2nr(entry.cmd), target_column)}
-      if index(targets, target) == -1
+    if hash ==# source_hash && (bufloaded(file) || filereadable(file))
+      let target = {'name': a:pattern, 'filename': file,
+            \ 'cmd': printf('call cursor(%d, %d)|', row, col), 'user_data': 'scip-tags'}
+      if index(targets, target) < 0
         call add(targets, target)
       endif
     endif
   endfor
-  " An outdated position must not fall back to a same-name definition.
   return indexed ? targets : v:null
 endfunction
 
 function! s:UpdateFinished(root, output, job, status, ...) abort
   let update = s:updates[a:root]
   let update.running = 0
+  let update.initial = 0
   unlet! update.job
-  if a:status != 0
+  if a:status == 0
+    let s:position_epoch += 1
+  else
     echohl WarningMsg
     echomsg 'scip-tags: update failed in ' . a:root . ' (exit ' . a:status . ')'
     if filereadable(a:output)
@@ -142,8 +232,60 @@ function! s:StartUpdate(root, timer) abort
   endif
 endfunction
 
+function! s:MarkerRoot(marker) abort
+  let path = substitute(fnamemodify(a:marker, ':p'), '/\+$', '', '')
+  return resolve(fnamemodify(path, ':h'))
+endfunction
+
+function! s:GitRoot(search) abort
+  let marker = finddir('.git', a:search)
+  let worktree = findfile('.git', a:search)
+  if empty(marker) || (!empty(worktree) && strlen(fnamemodify(worktree, ':p')) > strlen(fnamemodify(marker, ':p')))
+    let marker = worktree
+  endif
+  return empty(marker) ? '' : s:MarkerRoot(marker)
+endfunction
+
+function! s:CachedGoRoot(path) abort
+  if !get(g:, 'scip_tags_cached_go', 0) || empty(a:path)
+    return ''
+  endif
+  let search = s:SearchPath(a:path)
+  let git = s:GitRoot(search)
+  if empty(git)
+    return ''
+  endif
+  for name in ['go.work', 'go.mod']
+    let marker = findfile(name, search)
+    if !empty(marker)
+      let root = s:MarkerRoot(marker)
+      if root ==# git || stridx(root, git . '/') == 0
+        return root
+      endif
+    endif
+  endfor
+  return ''
+endfunction
+
 function! s:Update(buffer, path, delay) abort
-  let command = getbufvar(a:buffer, 'scip_tags_update_command', get(g:, 'scip_tags_update_command', ''))
+  let command = getbufvar(a:buffer, 'scip_tags_update_command', '')
+  let root = ''
+  let initial = 0
+  if empty(command)
+    let root = s:CachedGoRoot(a:path)
+    if !empty(root) && executable('scip-tags')
+      if !has_key(s:attached, root) && a:path =~# '\.go$' && filereadable(a:path)
+        let s:attached[root] = resolve(a:path)
+        let initial = 1
+      endif
+      let command = 'scip-tags update'
+      if has_key(s:attached, root)
+        let command .= ' -file ' . shellescape(s:attached[root]) . ' -format tags'
+      endif
+    else
+      let command = get(g:, 'scip_tags_update_command', '')
+    endif
+  endif
   if empty(command) || (!has('nvim') && !has('job'))
     if a:delay == 0
       echohl WarningMsg
@@ -153,18 +295,16 @@ function! s:Update(buffer, path, delay) abort
     return
   endif
 
-  let search = s:SearchPath(a:path)
-  let marker = findfile('tags', search)
-  if empty(marker)
-    let marker = finddir('.git', search)
+  if empty(root)
+    let search = s:SearchPath(a:path)
+    let marker = findfile('tags', search)
+    let root = empty(marker) ? s:GitRoot(search) : s:MarkerRoot(marker)
+    let root = resolve(empty(root) ? getcwd() : root)
   endif
-  if empty(marker)
-    let marker = findfile('.git', search)
-  endif
-  let root = resolve(fnamemodify(empty(marker) ? getcwd() : fnamemodify(marker, ':h'), ':p'))
   let update = get(s:updates, root, {'timer': -1, 'running': 0, 'queued': 0})
   let s:updates[root] = update
   let update.command = command
+  let update.initial = get(update, 'initial', 0) || initial
   let update.queued = 0
   if update.timer != -1
     call timer_stop(update.timer)
@@ -176,19 +316,25 @@ function! s:Update(buffer, path, delay) abort
   endif
 endfunction
 
+function! s:Attach(buffer, path) abort
+  if !get(g:, 'scip_tags_cached_go', 0) || getbufvar(a:buffer, '&buftype') !=# '' ||
+        \ !filereadable(a:path) || !executable('scip-tags') ||
+        \ !empty(getbufvar(a:buffer, 'scip_tags_update_command', '')) ||
+        \ (!has('nvim') && !has('job'))
+    return
+  endif
+  let root = s:CachedGoRoot(a:path)
+  if !empty(root) && !has_key(s:attached, root)
+    call s:Update(a:buffer, a:path, 0)
+  endif
+endfunction
+
 function! s:AutoUpdate(buffer, path) abort
   if exists('*timer_start') && getbufvar(a:buffer, '&buftype') ==# '' &&
         \ getbufvar(a:buffer, 'scip_tags_auto_update', get(g:, 'scip_tags_auto_update', 0))
     call s:Update(a:buffer, a:path, 1500)
   endif
 endfunction
-
-if empty(&g:tagfunc)
-  let &g:tagfunc = expand('<SID>') . 'Tag'
-  if empty(&l:tagfunc)
-    let &l:tagfunc = &g:tagfunc
-  endif
-endif
 
 function! s:ReferencesFinished(root, title, output, errors, job, status, ...) abort
   unlet! s:references_job
@@ -250,8 +396,16 @@ function! s:References() abort
   endif
 endfunction
 
-command! ScipTagsDefinition execute "normal! \<C-]>"
-nnoremap <Plug>(ScipTagsDefinition) <C-]>
+if empty(&g:tagfunc)
+  let &g:tagfunc = expand('<SID>') . 'Tag'
+  if empty(&l:tagfunc)
+    let &l:tagfunc = &g:tagfunc
+  endif
+endif
+
+command! -count=1 ScipTagsDefinition execute 'normal! ' . <count> . "\<C-]>"
+nnoremap <silent> <Plug>(ScipTagsDefinition) <C-]>
+nnoremap <silent> <Plug>(ScipTagsSelect) g<C-]>
 
 command! CodeIndexDefinition ScipTagsDefinition
 nmap <Plug>(CodeIndexDefinition) <Plug>(ScipTagsDefinition)
@@ -261,5 +415,6 @@ command! ScipTagsReferences call s:References()
 
 augroup scip_tags_update
   autocmd!
+  autocmd BufEnter *.go call s:Attach(bufnr('%'), expand('%:p'))
   autocmd BufWritePost * call s:AutoUpdate(str2nr(expand('<abuf>')), expand('<afile>:p'))
 augroup END

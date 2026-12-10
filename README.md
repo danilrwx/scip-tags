@@ -31,6 +31,32 @@ Install the converter with Go 1.26 or later.
 go install github.com/danilrwx/scip-tags/cmd/scip-tags@latest
 ```
 
+### Open one Go file in stock Vim
+
+From the project root, choose the file and update its tags before opening Vim.
+`scip-go` must be on PATH.
+
+```sh
+file=path/to/file.go
+scip-tags update -file "$file" && vim -Nu NONE -- "$file"
+```
+
+This writes ordinary ctags for the file's Go package and the workspace
+packages it depends on. Production Go files use the non-test dependency
+graph. The updater shares package indexes between worktrees and can copy
+a ready `tags` for the same file and clean Git tree. Re-run the command
+after editing to refresh the tags for the next session.
+
+Use Vim's built-in `Ctrl-]` and `Ctrl-T` to navigate. For duplicate names,
+the exporter orders definitions by indexed uses, putting uses from the
+opening file first. Vim still applies its own current-file priority.
+Use `:tselect Name` when you need another match.
+
+Use `scip-tags update -format ctags` for all workspace packages, or
+`scip-tags -format ctags` to convert an existing SCIP index to named tags.
+
+### Build a full SCIP index
+
 From your project root, generate `index.scip` with your language's indexer, then
 convert it. For a Go project, for example:
 
@@ -69,14 +95,16 @@ Clone this repository and add the plugin to your vimrc:
 source /path/to/scip-tags/vim/scip-tags.vim
 ```
 
-Put the cursor on a symbol and press Vim’s built-in `Ctrl-]`. The plugin uses
-the file, line and column to look up the indexed definition. Use `g Ctrl-]` to
-choose between multiple targets and `Ctrl-T` to return. Vim looks up ordinary
-tags by name when there is no position tag at the cursor. Regenerate the tags
-after editing indexed source lines.
+Put the cursor on a symbol and press `Ctrl-]`. The plugin loads that file's
+indexed positions from `tags` on the first jump and keeps them in the buffer
+for subsequent jumps. Use `g Ctrl-]` to choose between multiple targets and
+`Ctrl-T` to return. Vim looks up ordinary tags by name when there is no
+position entry at the cursor. Refresh `tags` after editing indexed source
+lines.
 
-The plugin uses Vim's `tagfunc`. If you already configured a tag function, Vim
-continues to use it.
+Vim handles navigation and the tag stack through its built-in commands. The
+plugin supplies position matches through `tagfunc` and leaves existing key
+mappings and `tagfunc` settings in place.
 
 ### Find references in Vim
 
@@ -105,7 +133,7 @@ Point the setting at your own script to use a different SCIP indexer or an
 incremental build. Publish the new `tags` by renaming a temporary file in the
 project directory after the indexer and converter succeed.
 
-Automatic refresh starts off. To enable it, add
+Refresh on save is off by default. To enable it, add
 `let g:scip_tags_auto_update = 1` to your vimrc. Vim waits 1.5 seconds after the
 last save and runs one job at a time per project in the current Vim instance.
 You can also set
@@ -120,6 +148,54 @@ than the one recorded in the index.
 ```sh
 scip-tags -root . -scip go.scip -scip web.scip > tags.tmp && mv tags.tmp tags
 ```
+
+### Share a Go index across Git worktrees
+
+Run `scip-tags update` from the directory with `go.mod` or `go.work`. It
+uses `scip-go` to build missing package indexes and writes `tags` into that
+directory.
+
+```sh
+scip-tags update
+```
+
+The package indexes live under `$XDG_STATE_HOME/scip-tags/`, which defaults
+to `~/.local/state/scip-tags/`. The cache uses Go build IDs and build
+configuration to reuse packages between worktrees. It indexes test files
+and skips implementation relationships, which the tags exporter does
+not use. Each worktree gets its own atomically replaced `tags` file.
+
+For a clean checkout with matching Git tree and build settings, the command
+can copy the ready `tags` from the cache without running `go list` or
+`scip-go`. When the Go sources differ, it reuses matching package indexes
+and rebuilds the combined `tags`. A dirty checkout can reuse a matching
+cached result. The updater keeps compact ctags results for reopening
+an edited file. Full positional results from dirty checkouts are
+published to the worktree and the package indexes remain reusable.
+
+For a session that starts from one Go file, the focused updater builds
+positional tags for that file's package and the workspace packages it imports
+directly or transitively.
+
+```sh
+scip-tags update -file path/to/main.go -format tags
+```
+
+With the Vim plugin loaded, enable this mode in your vimrc.
+
+```vim
+let g:scip_tags_cached_go = 1
+```
+
+Vim opens the first Go file in each workspace and immediately starts the
+updater in the background. The updater checks the scope and source snapshot
+even if the worktree already has a `tags` file. Vim can navigate by cursor
+once the initial update finishes. Opening another file keeps the initial
+scope. `:ScipTagsUpdate` and refresh on save reuse that scope.
+
+A buffer-local `b:scip_tags_update_command` overrides the updater. The global
+`g:scip_tags_update_command` is used outside workspaces handled by the cached
+updater.
 
 ## Use from Go
 
@@ -148,6 +224,13 @@ same-name Go methods, `Ctrl-T` back to the call site, and rejection of a changed
 source line.
 
 ### Definition benchmark
+
+The [reproducible definition benchmark](benchmarks/definition/README.md)
+compares Universal Ctags, name-only SCIP tags, the position-aware plugin, and
+gopls or clangd. It reports first-jump accuracy and warm lookup latency
+on `golang.org/x/mod` and Lua.
+
+#### Earlier accuracy measurements
 
 We checked the tags emitted by `scip-tags` at known reference positions in
 `golang.org/x/mod`, Lua, and libevent. Each count below is a correct file and
