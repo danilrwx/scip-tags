@@ -20,6 +20,7 @@ let s:alpha = s:root . '/alpha.go'
 let s:bravo = s:root . '/bravo.go'
 let s:tags = s:root . '/tags'
 let s:text = 'fn(); Plain();'
+let s:selector = 'object.Plain'
 let s:hash = sha256(s:text)[:11]
 
 function! s:WriteTags(file, generation, targets) abort
@@ -31,6 +32,7 @@ function! s:WriteTags(file, generation, targets) abort
   for target in a:targets
     call add(lines, "__scip__:calls.go:1:1\t" . target . "\t2;\"\tcolumn:3\tend:3\tsourcehash:" . s:hash)
   endfor
+  call add(lines, "__scip__:calls.go:2:8\talpha.go\t1;\"\tcolumn:1\tend:13\tsourcehash:" . sha256(s:selector)[:11])
   call add(lines, "fn\talpha.go\t1;\"")
   call writefile(lines, a:file)
 endfunction
@@ -43,7 +45,7 @@ endfunction
 
 try
   call mkdir(s:root)
-  call writefile([s:text], s:source)
+  call writefile([s:text, s:selector], s:source)
   call writefile(['Plain', '  fn'], s:alpha)
   call writefile(['', '  fn'], s:bravo)
   call s:WriteTags(s:tags, 'AAAA', ['alpha.go', 'bravo.go'])
@@ -96,6 +98,11 @@ try
   catch /E426:/
   endtry
   call assert_equal(s:source, expand('%:p'))
+
+  set completeopt=menuone,noselect,noinsert
+  call cursor(2, 1)
+  call feedkeys("Cobject.Pla\<C-X>\<C-]>\<C-N>\<Esc>", 'xt')
+  call assert_equal(s:selector, getline(2), 'tag completion uses the typed prefix inside an indexed range')
 finally
   call delete(s:root, 'rf')
 endtry

@@ -151,7 +151,7 @@ function! s:Positions() abort
 endfunction
 
 function! s:Tag(pattern, flags, info) abort
-  if a:flags !~# 'c' && get(a:info, 'user_data', '') !=# 'scip-tags'
+  if a:flags =~# 'i' || (a:flags !~# 'c' && get(a:info, 'user_data', '') !=# 'scip-tags')
     return v:null
   endif
   let s:dependency_targets = {}
