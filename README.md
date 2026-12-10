@@ -193,6 +193,11 @@ even if the worktree already has a `tags` file. Vim can navigate by cursor
 once the initial update finishes. Opening another file keeps the initial
 scope. `:ScipTagsUpdate` and refresh on save reuse that scope.
 
+When a jump opens a package in a Go dependency, Vim prepares its positional
+tags in the background. It uses dependencies already in the Go module cache
+and writes the extra tags under `$XDG_STATE_HOME/scip-tags/navigation/`
+instead of writing into the dependency's source directory.
+
 A buffer-local `b:scip_tags_update_command` overrides the updater. The global
 `g:scip_tags_update_command` is used outside workspaces handled by the cached
 updater.

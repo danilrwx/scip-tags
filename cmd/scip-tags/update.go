@@ -35,6 +35,7 @@ const stateVersion = "go-v1"
 
 type goUpdate struct {
 	root, state, indexer string
+	output               string
 	env                  []string
 	patterns             []string
 	moduleRoots          []string
@@ -83,7 +84,9 @@ func runUpdate(args []string) error {
 	root := flags.String("root", ".", "Go module or workspace to index")
 	format := flags.String("format", "", "tags or ctags (defaults to ctags with -file)")
 
-	file := flags.String("file", "", "Go file whose reachable workspace packages to index, relative to -root")
+	file := flags.String("file", "", "Go file whose reachable workspace packages to index (absolute or relative to -root)")
+	output := flags.String("output", "", "tags output path (default: tags under -root)")
+
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -129,6 +132,13 @@ func runUpdate(args []string) error {
 		update.tagsKey = cacheKey(update.tagsKey, fmt.Sprint(update.stock), update.focus)
 		if update.fastKey != "" {
 			update.fastKey = update.cleanTreeKey()
+		}
+	}
+
+	if *output != "" {
+		update.output, err = filepath.Abs(*output)
+		if err != nil {
+			return err
 		}
 	}
 

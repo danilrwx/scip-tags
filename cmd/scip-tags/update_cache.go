@@ -30,7 +30,11 @@ import (
 )
 
 func (u *goUpdate) run() error {
-	tagsFile := filepath.Join(u.root, "tags")
+	tagsFile := u.output
+	if tagsFile == "" {
+		tagsFile = filepath.Join(u.root, "tags")
+	}
+
 	if u.fastKey != "" {
 		ready, err := u.readyTags()
 		if err != nil {

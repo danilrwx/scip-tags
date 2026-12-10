@@ -177,4 +177,17 @@ func TestCachedGoIndexAcrossWorktrees(t *testing.T) {
 		strings.Contains(scoped, "Independent\t") || strings.Contains(scoped, "TestPublic\t") || strings.Contains(scoped, "__scip__:") {
 		t.Fatalf("focused update should emit only named tags for the reachable packages:\n%s", scoped)
 	}
+
+	navigation := filepath.Join(dir, "navigation.tags")
+	if err := runUpdate([]string{"-root", second, "-file", "b/b.go", "-format", "tags", "-output", navigation}); err != nil {
+		t.Fatal(err)
+	}
+
+	if index := read(navigation); !strings.Contains(index, "__scip__:b/b.go:3:16\ta/a.go\t3;") {
+		t.Fatalf("navigation index lacks the expected definition: %s", index)
+	}
+
+	if read(filepath.Join(second, "tags")) != scoped {
+		t.Fatal("separate output replaced the worktree tags")
+	}
 }

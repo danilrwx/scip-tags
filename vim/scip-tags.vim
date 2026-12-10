@@ -19,6 +19,9 @@ let g:loaded_scip_tags = 1
 let s:updates = {}
 let s:attached = {}
 
+let s:dependency_targets = {}
+let s:dependency_tags = {}
+
 function! s:SearchPath(path) abort
   let directory = fnamemodify(resolve(a:path), ':h')
   return escape(directory, ' ,;') . ';'
@@ -40,9 +43,10 @@ function! s:Generation(path) abort
 endfunction
 
 function! s:ReadPositions(tags, root, source) abort
-  let relative = strpart(a:source, strlen(a:root))
+  let relative = strpart(a:source, strlen(a:root) + 1)
   if executable('scip-tags')
-    let output = system('scip-tags positions -tags ' . shellescape(a:tags) . ' -file ' . shellescape(relative))
+    let output = system('scip-tags positions -tags ' . shellescape(a:tags) .
+          \ ' -root ' . shellescape(a:root) . ' -file ' . shellescape(relative))
     if v:shell_error == 0 && output =~# '^{'
       try
         let positions = json_decode(output)
@@ -54,6 +58,9 @@ function! s:ReadPositions(tags, root, source) abort
     endif
   endif
 
+  if a:root !=# fnamemodify(a:tags, ':h')
+    return {}
+  endif
   " Older CLI releases can still use the same per-buffer cache.
   let prefix = '__scip__:' . relative . ':'
   let previous_tags = &l:tags
@@ -96,6 +103,19 @@ function! s:ReadPositions(tags, root, source) abort
   return positions
 endfunction
 
+function! s:TagsContext(source) abort
+  let dir = fnamemodify(a:source, ':h')
+  if has_key(s:dependency_tags, dir)
+    return s:dependency_tags[dir]
+  endif
+  let tags = findfile('tags', s:SearchPath(a:source))
+  if empty(tags)
+    return {}
+  endif
+  let tags = fnamemodify(tags, ':p')
+  return {'tags': tags, 'root': fnamemodify(tags, ':h')}
+endfunction
+
 function! s:Positions() abort
   let name = expand('%:p')
   if empty(name) || &buftype !=# ''
@@ -110,23 +130,19 @@ function! s:Positions() abort
   endif
 
   let source = resolve(name)
-  let tags = findfile('tags', s:SearchPath(source))
-  if empty(tags)
+  let context = s:TagsContext(source)
+  if empty(context) || stridx(source, context.root . '/') != 0
     unlet! b:scip_tags_positions
     return {}
   endif
-  let tags = fnamemodify(tags, ':p')
-  let root = fnamemodify(tags, ':h') . '/'
-  if strpart(source, 0, strlen(root)) !=# root
-    return {}
-  endif
+  let tags = context.tags
   let generation = s:Generation(tags)
   if empty(generation)
     return {}
   endif
-  let positions = s:ReadPositions(tags, root, source)
+  let positions = s:ReadPositions(tags, context.root, source)
   if generation ==# s:Generation(tags)
-    let b:scip_tags_positions = {'name': name, 'tags': tags, 'generation': generation,
+    let b:scip_tags_positions = {'name': name, 'tags': tags, 'root': context.root, 'generation': generation,
           \ 'epoch': s:position_epoch, 'positions': positions}
     return positions
   endif
@@ -138,10 +154,14 @@ function! s:Tag(pattern, flags, info) abort
   if a:flags !~# 'c' && get(a:info, 'user_data', '') !=# 'scip-tags'
     return v:null
   endif
+  let s:dependency_targets = {}
   if !empty(s:updates)
     let path = resolve(expand('%:p'))
     for [root, update] in items(s:updates)
-      if get(update, 'initial', 0) && stridx(path, root . '/') == 0
+      let pending = has_key(update, 'dependency_dir')
+            \ ? update.dependency_dir ==# fnamemodify(path, ':h') && !filereadable(root)
+            \ : get(update, 'initial', 0) && stridx(path, root . '/') == 0
+      if pending
         echomsg 'scip-tags: preparing definition index'
         return []
       endif
@@ -169,6 +189,11 @@ function! s:Tag(pattern, flags, info) abort
             \ 'cmd': printf('call cursor(%d, %d)|', row, col), 'user_data': 'scip-tags'}
       if index(targets, target) < 0
         call add(targets, target)
+        if get(g:, 'scip_tags_cached_go', 0) && &filetype ==# 'go' && file =~# '\.go$' &&
+              \ (stridx(file, b:scip_tags_positions.root . '/') != 0 ||
+              \ fnamemodify(b:scip_tags_positions.tags, ':h') !=# b:scip_tags_positions.root)
+          let s:dependency_targets[file] = b:scip_tags_positions
+        endif
       endif
     endif
   endfor
@@ -183,8 +208,11 @@ function! s:UpdateFinished(root, output, job, status, ...) abort
   if a:status == 0
     let s:position_epoch += 1
   else
+    if has_key(update, 'dependency_dir') && !filereadable(a:root)
+      call remove(s:dependency_tags, update.dependency_dir)
+    endif
     echohl WarningMsg
-    echomsg 'scip-tags: update failed in ' . a:root . ' (exit ' . a:status . ')'
+    echomsg 'scip-tags: update failed in ' . get(update, 'root', a:root) . ' (exit ' . a:status . ')'
     if filereadable(a:output)
       for line in readfile(a:output, '', -3)
         echomsg line
@@ -216,11 +244,12 @@ function! s:StartUpdate(root, timer) abort
   let output = tempname()
   let args = ['sh', '-c', "exec </dev/null >\"$1\" 2>&1\nshift\n" . update.command, 'scip-tags', output]
   let Done = function('s:UpdateFinished', [a:root, output])
+  let cwd = get(update, 'root', a:root)
   try
     if has('nvim')
-      let failed = jobstart(args, {'cwd': a:root, 'on_exit': Done}) <= 0
+      let failed = jobstart(args, {'cwd': cwd, 'on_exit': Done}) <= 0
     else
-      let job = job_start(args, {'cwd': a:root, 'exit_cb': Done})
+      let job = job_start(args, {'cwd': cwd, 'exit_cb': Done})
       let update.job = job
       let failed = job_status(job) ==# 'fail'
     endif
@@ -316,12 +345,47 @@ function! s:Update(buffer, path, delay) abort
   endif
 endfunction
 
+function! s:AttachDependency(file, from) abort
+  let dir = fnamemodify(a:file, ':h')
+  if has_key(s:dependency_tags, dir)
+    return
+  endif
+  if stridx(a:file, a:from.root . '/') == 0
+    if fnamemodify(a:from.tags, ':h') !=# a:from.root
+      let s:dependency_tags[dir] = {'root': a:from.root, 'tags': a:from.tags}
+    endif
+    return
+  endif
+
+  let marker = findfile('go.mod', s:SearchPath(a:file))
+  if empty(marker)
+    return
+  endif
+  let root = s:MarkerRoot(marker)
+  let state = empty($XDG_STATE_HOME) ? expand('~/.local/state') : $XDG_STATE_HOME
+  let cache = state . '/scip-tags/navigation'
+  call mkdir(cache, 'p', 0700)
+  let tags = cache . '/' . sha256(dir) . '.tags'
+  let s:dependency_tags[dir] = {'root': root, 'tags': tags}
+  let s:updates[tags] = {'root': root, 'dependency_dir': dir, 'running': 0,
+        \ 'command': 'GOWORK=off GOPROXY=off scip-tags update -format tags -file ' . shellescape(a:file) .
+        \ ' -output ' . shellescape(tags)}
+  call s:StartUpdate(tags, -1)
+endfunction
+
 function! s:Attach(buffer, path) abort
   if !get(g:, 'scip_tags_cached_go', 0) || getbufvar(a:buffer, '&buftype') !=# '' ||
         \ !filereadable(a:path) || !executable('scip-tags') ||
         \ !empty(getbufvar(a:buffer, 'scip_tags_update_command', '')) ||
         \ (!has('nvim') && !has('job'))
     return
+  endif
+  let file = resolve(a:path)
+  if has_key(s:dependency_targets, file)
+    call s:AttachDependency(file, remove(s:dependency_targets, file))
+    if has_key(s:dependency_tags, fnamemodify(file, ':h'))
+      return
+    endif
   endif
   let root = s:CachedGoRoot(a:path)
   if !empty(root) && !has_key(s:attached, root)
@@ -366,18 +430,17 @@ function! s:References() abort
     return
   endif
   let source = resolve(expand('%:p'))
-  let tags = findfile('tags', s:SearchPath(source))
-  if empty(tags) || !executable('scip-tags')
+  let context = s:TagsContext(source)
+  if empty(context) || !filereadable(context.tags) || !executable('scip-tags')
     echomsg 'scip-tags: references need a tags file and the scip-tags CLI'
     return
   endif
-  let tags = fnamemodify(tags, ':p')
-  let root = fnamemodify(tags, ':h')
+  let root = context.root
   let file = strpart(source, strlen(root) + 1)
   let output = tempname()
   let errors = tempname()
   let args = ['sh', '-c', 'out=$1; err=$2; shift 2; exec "$@" </dev/null >"$out" 2>"$err"',
-        \ 'scip-tags', output, errors, 'scip-tags', 'refs', '-tags', tags, '-file', file,
+        \ 'scip-tags', output, errors, 'scip-tags', 'refs', '-tags', context.tags, '-root', root, '-file', file,
         \ '-line', string(line('.')), '-column', string(col('.')), '-sourcehash', sha256(getline('.'))[:11]]
   let Done = function('s:ReferencesFinished', [root, expand('<cword>'), output, errors])
   try

@@ -27,7 +27,8 @@ import (
 func runPositions(args []string) error {
 	flags := flag.NewFlagSet("positions", flag.ContinueOnError)
 	path := flags.String("tags", "tags", "tags file to read")
-	source := flags.String("file", "", "source file relative to the tags directory")
+	sourceRoot := flags.String("root", "", "source root (default: directory containing the tags file)")
+	source := flags.String("file", "", "source file relative to the source root")
 
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -64,7 +65,14 @@ func runPositions(args []string) error {
 	}
 
 	lines := make(map[int][][6]any, len(ranges))
+
 	root := filepath.Dir(abs)
+	if *sourceRoot != "" {
+		root, err = filepath.Abs(*sourceRoot)
+		if err != nil {
+			return err
+		}
+	}
 
 	for row, entries := range ranges {
 		for _, entry := range entries {
