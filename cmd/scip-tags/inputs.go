@@ -113,9 +113,8 @@ func export(w io.Writer, root string, paths []string, focus string, stock bool) 
 		return tags.WriteCTags(w, tree.FS(), focus, indexes...)
 	}
 
-	// A use of what a dependency defines leads into its source in the module
-	// cache, where Go keeps it already.
-	cache := gosource.Default()
+	// Resolve dependencies and standard-library symbols in their Go sources.
+	cache := gosource.ForProject(root)
 	elsewhere := func(symbol string) (string, int, int, bool) {
 		place, ok := cache.Find(symbol)
 

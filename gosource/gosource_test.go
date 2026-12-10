@@ -17,6 +17,7 @@ package gosource_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/danilrwx/scip-tags/gosource"
@@ -113,5 +114,24 @@ func TestADependencysDefinitionIsFoundInItsSource(t *testing.T) {
 
 	if gosource.New(filepath.Join(t.TempDir(), "absent")) != nil {
 		t.Error("a cache that is not there")
+	}
+}
+
+func TestStandardLibraryDefinitionUsesProjectToolchain(t *testing.T) {
+	cache := gosource.ForProject(t.TempDir())
+
+	place, ok := cache.Find("scip-go gomod github.com/golang/go/src go1.26 context/Context#")
+	if !ok || !strings.HasSuffix(filepath.ToSlash(place.Path), "/src/context/context.go") {
+		t.Fatalf("context.Context resolved to %+v, %v", place, ok)
+	}
+
+	source, err := os.ReadFile(place.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lines := strings.Split(string(source), "\n")
+	if place.Line < 1 || place.Line > len(lines) || !strings.HasPrefix(lines[place.Line-1], "type Context interface") {
+		t.Fatalf("context.Context resolved to the wrong line: %+v", place)
 	}
 }

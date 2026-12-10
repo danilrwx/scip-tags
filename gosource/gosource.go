@@ -24,10 +24,13 @@ package gosource
 
 import (
 	"bufio"
+	"encoding/json"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -46,7 +49,8 @@ type Location struct {
 
 // Cache finds definitions in a Go module cache.
 type Cache struct {
-	root string
+	root    string
+	goBuild func() *build.Context
 
 	mu       sync.Mutex
 	packages map[string]map[string]Location // package directory → descriptors → place
@@ -65,23 +69,54 @@ func New(root string) *Cache {
 	return &Cache{root: root, packages: map[string]map[string]Location{}}
 }
 
-// Default is the module cache Go uses, found as go env finds it, without
-// running go: GOMODCACHE, the first of GOPATH, or ~/go.
+// Default looks up modules in the Go cache and the standard library for the
+// current directory.
 func Default() *Cache {
-	if dir := os.Getenv("GOMODCACHE"); dir != "" {
-		return New(dir)
+	return ForProject("")
+}
+
+// ForProject selects the standard library from the Go toolchain used by project.
+func ForProject(project string) *Cache {
+	cache := defaultModuleCache()
+	cache.goBuild = sync.OnceValue(func() *build.Context {
+		cmd := exec.Command("go", "env", "-json", "GOROOT", "GOOS", "GOARCH", "CGO_ENABLED")
+		cmd.Dir = project
+
+		data, err := cmd.Output()
+		if err != nil {
+			return nil
+		}
+
+		var env map[string]string
+		if err := json.Unmarshal(data, &env); err != nil || env["GOROOT"] == "" {
+			return nil
+		}
+
+		context := build.Default
+		context.GOROOT, context.GOOS, context.GOARCH = env["GOROOT"], env["GOOS"], env["GOARCH"]
+		context.CgoEnabled = env["CGO_ENABLED"] == "1"
+
+		return &context
+	})
+
+	return cache
+}
+
+func defaultModuleCache() *Cache {
+	dir := os.Getenv("GOMODCACHE")
+	if dir == "" {
+		if paths := filepath.SplitList(os.Getenv("GOPATH")); len(paths) > 0 && paths[0] != "" {
+			dir = filepath.Join(paths[0], "pkg", "mod")
+		} else if home, err := os.UserHomeDir(); err == nil {
+			dir = filepath.Join(home, "go", "pkg", "mod")
+		}
 	}
 
-	if paths := filepath.SplitList(os.Getenv("GOPATH")); len(paths) > 0 && paths[0] != "" {
-		return New(filepath.Join(paths[0], "pkg", "mod"))
+	if cache := New(dir); cache != nil {
+		return cache
 	}
 
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil
-	}
-
-	return New(filepath.Join(home, "go", "pkg", "mod"))
+	return &Cache{packages: map[string]map[string]Location{}}
 }
 
 // Find is where symbol is defined, if it is a symbol of scip-go of a module the
@@ -106,14 +141,33 @@ func (c *Cache) Find(symbol string) (Location, bool) {
 		return Location{}, false
 	}
 
-	moduleDir := filepath.Join(c.root, escape(module)+"@"+escape(version))
-	if !inside(c.root, moduleDir) {
-		return Location{}, false
-	}
+	var dir string
 
-	dir, ok := packageDir(moduleDir, module, descriptors[0].Name)
-	if !ok {
-		return Location{}, false
+	var buildContext *build.Context
+
+	if module == "github.com/golang/go/src" {
+		if c.goBuild == nil {
+			return Location{}, false
+		}
+
+		buildContext = c.goBuild()
+		if buildContext == nil || !filepath.IsLocal(filepath.FromSlash(descriptors[0].Name)) {
+			return Location{}, false
+		}
+
+		dir = filepath.Join(buildContext.GOROOT, "src", filepath.FromSlash(descriptors[0].Name))
+	} else {
+		moduleDir := filepath.Join(c.root, escape(module)+"@"+escape(version))
+		if c.root == "" || !inside(c.root, moduleDir) {
+			return Location{}, false
+		}
+
+		var ok bool
+
+		dir, ok = packageDir(moduleDir, module, descriptors[0].Name)
+		if !ok {
+			return Location{}, false
+		}
 	}
 
 	key, ok := descriptorKey(descriptors[1:])
@@ -121,7 +175,7 @@ func (c *Cache) Find(symbol string) (Location, bool) {
 		return Location{}, false
 	}
 
-	place, ok := c.definitions(dir)[key]
+	place, ok := c.definitions(dir, buildContext)[key]
 
 	return place, ok
 }
@@ -189,7 +243,7 @@ func firstModuleLine(path string) (string, bool) {
 }
 
 // definitions are the definitions of the package in dir, read once.
-func (c *Cache) definitions(dir string) map[string]Location {
+func (c *Cache) definitions(dir string, context *build.Context) map[string]Location {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -210,6 +264,13 @@ func (c *Cache) definitions(dir string) map[string]Location {
 	for _, path := range files {
 		if strings.HasSuffix(path, "_test.go") {
 			continue
+		}
+
+		if context != nil {
+			matches, err := context.MatchFile(dir, filepath.Base(path))
+			if err != nil || !matches {
+				continue
+			}
 		}
 
 		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)

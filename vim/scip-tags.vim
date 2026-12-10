@@ -158,12 +158,14 @@ function! s:Tag(pattern, flags, info) abort
   if !empty(s:updates)
     let path = resolve(expand('%:p'))
     for [root, update] in items(s:updates)
-      let pending = has_key(update, 'dependency_dir')
-            \ ? update.dependency_dir ==# fnamemodify(path, ':h') && !filereadable(root)
-            \ : get(update, 'initial', 0) && stridx(path, root . '/') == 0
-      if pending
-        echomsg 'scip-tags: preparing definition index'
-        return []
+      if has_key(update, 'dependency_dir')
+        while update.running && update.dependency_dir ==# fnamemodify(path, ':h') && !filereadable(root)
+          sleep 10m
+        endwhile
+      elseif stridx(path, root . '/') == 0
+        while get(update, 'initial', 0)
+          sleep 10m
+        endwhile
       endif
     endfor
   endif
@@ -366,9 +368,16 @@ function! s:AttachDependency(file, from) abort
   let cache = state . '/scip-tags/navigation'
   call mkdir(cache, 'p', 0700)
   let tags = cache . '/' . sha256(dir) . '.tags'
+  let environment = 'GOWORK=off GOPROXY=off '
+  let toolchain = fnamemodify(root, ':h')
+  if fnamemodify(root, ':t') ==# 'src' && executable(toolchain . '/bin/go') &&
+        \ filereadable(toolchain . '/VERSION')
+    let environment .= 'GOTOOLCHAIN=local GOROOT=' . shellescape(toolchain) .
+          \ ' PATH=' . shellescape(toolchain . '/bin:' . $PATH) . ' '
+  endif
   let s:dependency_tags[dir] = {'root': root, 'tags': tags}
   let s:updates[tags] = {'root': root, 'dependency_dir': dir, 'running': 0,
-        \ 'command': 'GOWORK=off GOPROXY=off scip-tags update -format tags -file ' . shellescape(a:file) .
+        \ 'command': environment . 'scip-tags update -format tags -file ' . shellescape(a:file) .
         \ ' -output ' . shellescape(tags)}
   call s:StartUpdate(tags, -1)
 endfunction

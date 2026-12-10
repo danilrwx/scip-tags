@@ -44,6 +44,7 @@ type goUpdate struct {
 	workFile             string
 	focus                string
 	stock                bool
+	stdlib               bool
 	scratchPaths         []string
 	configPaths          []string
 	initialConfigKey     string
@@ -197,6 +198,9 @@ func prepareGoUpdate(root string) (*goUpdate, error) {
 	if strings.Contains(goEnv["GOFLAGS"], "-overlay") {
 		return nil, errors.New("update requires Go source files on disk (GOFLAGS uses -overlay)")
 	}
+
+	stdlib, err := filepath.EvalSymlinks(filepath.Join(goEnv["GOROOT"], "src"))
+	update.stdlib = err == nil && root == stdlib
 
 	moduleDirs, err := update.moduleDirs(goEnv)
 	if err != nil {
@@ -471,7 +475,7 @@ func (u *goUpdate) plan() (goPlan, error) {
 
 		buildKeys = append(buildKeys, key)
 
-		if pkg.DepOnly || pkg.Module == nil {
+		if pkg.DepOnly || pkg.Module == nil && !u.stdlib {
 			continue
 		}
 
@@ -515,7 +519,12 @@ func (u *goUpdate) plan() (goPlan, error) {
 			keys = append(keys, incompleteKey)
 		}
 
-		plan.packages = append(plan.packages, packageIndex{name, base.Dir, base.Module.Dir, cacheKey(append(keys, rel)...), incomplete})
+		moduleDir := u.root
+		if base.Module != nil {
+			moduleDir = base.Module.Dir
+		}
+
+		plan.packages = append(plan.packages, packageIndex{name, base.Dir, moduleDir, cacheKey(append(keys, rel)...), incomplete})
 	}
 
 	if len(plan.packages) == 0 {
@@ -574,13 +583,19 @@ func (u *goUpdate) scopePatterns() ([]string, error) {
 			return nil, err
 		}
 
-		if pkg.Module == nil || !slices.Contains(u.moduleRoots, pkg.Module.Dir) ||
-			pkg.ForTest != "" || slices.Contains(pkg.Imports, "testing/internal/testdeps") {
+		if pkg.ForTest != "" || slices.Contains(pkg.Imports, "testing/internal/testdeps") {
+			continue
+		}
+
+		inSourceDir := pkg.Dir == filepath.Join(u.root, dir)
+		isWorkspace := pkg.Module != nil && slices.Contains(u.moduleRoots, pkg.Module.Dir)
+
+		if !isWorkspace && (!u.stdlib || !inSourceDir) {
 			continue
 		}
 
 		patterns = append(patterns, pkg.ImportPath)
-		if pkg.Dir == filepath.Join(u.root, dir) &&
+		if inSourceDir &&
 			(slices.Contains(pkg.GoFiles, file) || slices.Contains(pkg.CgoFiles, file) ||
 				slices.Contains(pkg.TestGoFiles, file) || slices.Contains(pkg.XTestGoFiles, file)) {
 			found = true

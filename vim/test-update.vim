@@ -77,10 +77,11 @@ try
   call writefile(['module example.com/focus'], s:focus . '/go.mod')
   call writefile(['package focus'], s:first)
   call writefile(['package focus'], s:second)
-  call writefile(["focus\tsrc/second.go\t1"], s:focus . '/tags')
+  call writefile(["focus\tsrc/first file.go\t1"], s:focus . '/tags')
   call writefile(['#!/bin/sh',
         \ 'test "$1" = update || exit 1',
         \ 'sleep 0.2',
+        \ 'printf "focus\tsrc/second.go\t1\n" > tags.new && mv tags.new tags',
         \ 'printf "%s\n" "$PWD" "$@" >> runs'], s:root . '/scip-tags')
   call setfperm(s:root . '/scip-tags', 'rwx------')
   let $PATH = s:root . ':' . $PATH
@@ -89,15 +90,13 @@ try
   execute 'edit ' . fnameescape(s:first)
   call assert_equal(s:first, expand('%:p'), 'the source opens while indexing runs')
   call assert_false(filereadable(s:log))
+  let &l:tags = escape(s:focus . '/tags', ' ,\')
   call cursor(1, 10)
-  try
-    execute "normal! \<C-]>"
-    call assert_report('the first update must block stale cursor tags')
-  catch /E426:/
-  endtry
+  execute "normal! \<C-]>"
+  call assert_equal(s:second, expand('%:p'), 'the first jump waits for the update')
+  call assert_true(filereadable(s:log))
+  execute "normal! \<C-T>"
   call assert_equal(s:first, expand('%:p'))
-  call assert_match('preparing definition index', execute('messages'))
-
   execute 'edit ' . fnameescape(s:second)
   let s:argv = [s:focus, 'update', '-file', s:first, '-format', 'tags']
   call s:AwaitRuns(len(s:argv))
